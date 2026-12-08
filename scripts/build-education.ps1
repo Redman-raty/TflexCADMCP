@@ -6,7 +6,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $sources = @('education\MacroBridge.cs', 'plugin\CadOperations.cs', 'plugin\DrawingOperations.cs',
-    'plugin\PipeServer.cs', 'plugin\VariableExpressions.cs')
+    'plugin\PipeServer.cs', 'plugin\VariableExpressions.cs', 'plugin\ModelPlans.cs',
+    'macros\pcb-assembly\BuildPcbProject.cs')
 $headers = [Collections.Generic.List[string]]::new()
 $bodies = foreach ($source in $sources) {
     $code = Get-Content -Raw -LiteralPath (Join-Path $root $source)

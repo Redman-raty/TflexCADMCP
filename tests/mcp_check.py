@@ -18,7 +18,9 @@ from mcp.client.stdio import stdio_client
 from mcp.types import ImageContent
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = {"search_tflex_api", "get_document_state", "set_variables", "batch_process_files", "capture_viewport"}
+TOOLS = {"search_tflex_api", "search_tflex_manual", "get_document_state", "set_variables",
+         "batch_process_files", "capture_viewport", "execute_model_plan", "check_model_package",
+         "finish_course_sheets"}
 
 
 async def tool(session, name, **arguments):
@@ -189,7 +191,7 @@ async def main(options):
         async with stdio_client(stdio) as (reader, writer), ClientSession(
                 reader, writer, read_timeout_seconds=timedelta(seconds=210 if direct_to_cad else 15)) as session:
             await session.initialize()
-            print(f"MCP stdio, five tools, installed XML and FTS5: T-FLEX {await check_api(session)}")
+            print(f"MCP stdio, tool list, installed XML and FTS5: T-FLEX {await check_api(session)}")
             if direct_to_cad:
                 await check_live(session, options.fixtures.resolve(), options.output.resolve(), options.format)
             elif options.transport:

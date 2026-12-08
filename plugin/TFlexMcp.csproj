@@ -12,7 +12,8 @@
   </PropertyGroup>
   <Import Project="CadReferences.props" />
   <ItemGroup>
-    <Compile Include="Bridge.cs;CadOperations.cs;DrawingOperations.cs;PipeServer.cs;VariableExpressions.cs" />
+    <Compile Include="Bridge.cs;CadOperations.cs;DrawingOperations.cs;ModelPlans.cs;PipeServer.cs;VariableExpressions.cs" />
+    <Compile Include="..\macros\pcb-assembly\BuildPcbProject.cs" />
     <None Include="TFlexMcp.tfa"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

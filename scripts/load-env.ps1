@@ -8,7 +8,7 @@ if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
 
 $allowed = @(
     'TFLEX_HOME', 'TFLEX_SDK_DIR', 'TFLEX_API_XML', 'TFLEX_REFERENCE_ROOT',
-    'TFLEX_MCP_MODE', 'TFLEX_MCP_TIMEOUT', 'TFLEX_MCP_INDEX', 'TFLEX_MCP_PIPE_NAME'
+    'TFLEX_MCP_MODE', 'TFLEX_MCP_TIMEOUT', 'TFLEX_MCP_INDEX', 'TFLEX_MANUAL_INDEX', 'TFLEX_MCP_PIPE_NAME'
 )
 $settings = @{}
 $lineNumber = 0

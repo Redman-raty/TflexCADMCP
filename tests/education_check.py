@@ -13,7 +13,7 @@ import sys
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import ImageContent
-from mcp_check import check_length, tool, verify_export
+from mcp_check import TOOLS, check_length, tool, verify_export
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -127,7 +127,7 @@ async def main(options):
     async with stdio_client(params) as (rx, tx), ClientSession(rx, tx, read_timeout_seconds=timedelta(seconds=55)) as session:
         await session.initialize()
         names = {item.name for item in (await session.list_tools()).tools}
-        assert len(names) == 6 and "create_drawing" in names
+        assert names == TOOLS | {"create_drawing"}
         search = await session.call_tool("search_tflex_api", {"query": "LinearDimension.SetTwoNodes"})
         assert not search.isError and search.structuredContent["results"][0]["match"] == "exact"
         if options.active_block:

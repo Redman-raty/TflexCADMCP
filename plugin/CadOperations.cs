@@ -36,6 +36,21 @@ namespace TFlexMcp
                 case "set_variables": return SetVariables(request);
                 case "batch_process_files": return Batch(request);
                 case "capture_viewport": return Capture(GetString(request, "view_name"));
+                case "execute_model_plan": return ModelPlans.Execute(request, cadVersion);
+                case "check_model_package":
+                    string folder = GetString(request, "folder");
+                    if (!IsAbsoluteLocalPath(folder))
+                        throw new CadError("invalid_argument", "folder must be an absolute local path.");
+                    return new { grs_checked = PcbHomework.BuildPcbProject.CheckDirectory(folder),
+                        external_links_checked = true, folder, cad_version = cadVersion };
+                case "finish_course_sheets":
+                    string courseFolder = GetString(request, "folder");
+                    if (!IsAbsoluteLocalPath(courseFolder))
+                        throw new CadError("invalid_argument", "folder must be an absolute local path.");
+                    object note;
+                    request.TryGetValue("note", out note);
+                    return new { sheets = PcbHomework.BuildPcbProject.FinishCourseSheets(courseFolder, note as string),
+                        folder = courseFolder, cad_version = cadVersion };
                 case "create_drawing":
                     if (education) return DrawingOperations.Create(request);
                     break;

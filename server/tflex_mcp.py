@@ -8,10 +8,12 @@ from typing import Annotated, Literal
 from anyio import Lock, to_thread
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from api_index import ApiIndex
 from drawing_spec import Drawing
+from manual_index import ManualIndex
+from model_plan import PLAN, demo_plan
 from pipe_client import BridgeError, call
 
 mcp = FastMCP("T-FLEX CAD")
@@ -49,6 +51,55 @@ async def cad(method: str, **arguments) -> CallToolResult:
 async def search_tflex_api(query: Annotated[str, Field(min_length=1, max_length=500)]) -> CallToolResult:
     """Search the installed T-FLEX Open API XML. Exact names precede full-text matches."""
     return await run(lambda: ApiIndex().search(query), "api_index_error")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+async def search_tflex_manual(query: Annotated[str, Field(min_length=1, max_length=500)],
+                              limit: Annotated[int, Field(ge=1, le=5)] = 5) -> CallToolResult:
+    """Find CAD operations in the version 18 manual. Then use search_tflex_api for class or method names."""
+    return await run(lambda: ManualIndex().search(query, limit), "manual_index_error")
+
+
+def validated_plan(plan: dict | Literal["pcb_demo"]) -> dict:
+    try:
+        model = PLAN.validate_python(demo_plan() if plan == "pcb_demo" else plan)
+        return model.model_dump(mode="json", exclude_none=True)
+    except ValidationError as exc:
+        errors = [{"field": ".".join(map(str, issue["loc"])), "message": issue["msg"]}
+                  for issue in exc.errors(include_url=False, include_context=False, include_input=False)]
+        raise BridgeError("invalid_plan", "Resolve the plan errors together before building.", errors[:30]) from exc
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
+async def execute_model_plan(
+    plan: dict | Literal["pcb_demo"],
+    output_dir: Annotated[str, Field(min_length=1)],
+) -> CallToolResult:
+    """Build editable GRS in one CAD call. Use pcb_demo or a plan with kind pcb/profile_part and units mm.
+
+    For pcb, provide project using macros/pcb-assembly/example.json as schema. For profile_part,
+    provide id, name, source and operations with unique id, kind extrude_add/extrude_cut, base
+    (previous operation ID after the first), z=[low,high], and circle=[x,y,r] or start and edges.
+    Take exact sizes from supplied sources. Ask once for missing dimensions. No screenshots by default.
+    """
+    async with cad_requests:
+        return await run(lambda: call("execute_model_plan", plan=validated_plan(plan), output_dir=output_dir),
+                         "bridge_io_error")
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+async def check_model_package(folder: Annotated[str, Field(min_length=1)]) -> CallToolResult:
+    """Reopen generated PCB GRS read-only and verify external references stay in the given absolute folder."""
+    return await cad("check_model_package", folder=folder)
+
+
+@mcp.tool(annotations=ToolAnnotations(idempotentHint=True, openWorldHint=False))
+async def finish_course_sheets(
+    folder: Annotated[str, Field(min_length=1)],
+    note: Annotated[str, Field(max_length=105)] = "",
+) -> CallToolResult:
+    """Finalize the generated variant-14 sheet frame and dimensions, then export again from saved GRS."""
+    return await cad("finish_course_sheets", folder=folder, note=note)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
