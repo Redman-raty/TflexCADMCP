@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -16,7 +16,7 @@ using Cad = TFlex.Application;
 
 namespace PcbHomework
 {
-    public class BuildPcbProject
+    public partial class BuildPcbProject
     {
         public static void Build()
         {
@@ -74,7 +74,7 @@ namespace PcbHomework
                         stage("reopen_and_check_links/" + folder + "/" + Path.GetFileName(path));
                     var doc = Cad.OpenDocument(path, new OpenDocumentOptions
                         { ReadOnly = true, Visible = false, ForceNewObject = true, ThrowOnError = true,
-                            FileLinksRefreshMode = Cad.FileLinksRefreshMode.DoNotRefresh });
+                            FileLinksRefreshMode = Cad.FileLinksRefreshMode.AutoRefresh });
                     if (doc == null || existing.Contains(doc))
                         throw new IOException("Не удалось отдельно открыть " + path);
                     try
@@ -113,17 +113,17 @@ namespace PcbHomework
 
         internal static string ModelsFolder(string root, ProjectInput input)
         {
-            return Path.Combine(root, input.course == null ? "3D-сборка" : "Детали");
+            return Path.Combine(root, input.course == null || input.history != null ? "3D-сборка" : "Детали");
         }
 
         internal static string DrawingsFolder(string root, ProjectInput input)
         {
-            return Path.Combine(root, input.course == null ? "Документация" : "Чертежи");
+            return Path.Combine(root, input.course == null || input.history != null ? "Документация" : "Чертежи");
         }
 
         internal static string AssemblyPath(string root, ProjectInput input, AssemblyInput assembly)
         {
-            return input.course == null ? Grs(ModelsFolder(root, input), assembly.id) :
+            return input.course == null || input.history != null ? Grs(ModelsFolder(root, input), assembly.id) :
                 assembly.pcb_only ? Grs(ModelsFolder(root, input), assembly.id) : Grs(root, "Сборка платы и корпуса");
         }
 
@@ -147,19 +147,19 @@ namespace PcbHomework
                             (part.features[0].z[1] - part.features[0].z[0]).ToString("G", CultureInfo.InvariantCulture) + " мм");
                     report.Add(part.id + " — " + part.source);
                     string model = Grs(models, part.id);
-                    extents.Add(part.id, CreatePart(part, model, stage));
+                    extents.Add(part.id, CreatePart(part, model, stage, input.history));
                     stage("drawing/" + part.id);
-                    CreateDrawing(Grs(drawings, part.id), model, part.name, part.scale, part.marking, input.course, part, null);
+                    CreateDrawing(Grs(drawings, part.id), model, part.name, part.scale, part.marking, input.course, part, null, input.history);
                     File.AppendAllText(log, "Деталь и лист: " + part.id + Environment.NewLine);
                 }
                 foreach (AssemblyInput assembly in input.assemblies)
                 {
                     stage("assembly/" + assembly.id);
                     string model = AssemblyPath(root, input, assembly);
-                    var checks = CreateAssembly(assembly, model, models, extents, stage, measurements);
+                    var checks = CreateAssembly(assembly, model, models, extents, stage, measurements, input.history);
                     stage("drawing/" + assembly.id);
                     string drawing = input.course != null && !assembly.pcb_only ? "00-Сборка платы и корпуса" : assembly.id;
-                    CreateDrawing(Grs(drawings, drawing), model, assembly.name + " СБ", assembly.scale, null, input.course, null, assembly);
+                    CreateDrawing(Grs(drawings, drawing), model, assembly.name + " СБ", assembly.scale, null, input.course, null, assembly, input.history);
                     report.Add("Сборка: " + RelativeLink(Path.Combine(root, "Описание_работы.txt"), model) + " — " + assembly.name);
                     report.AddRange(checks);
                     File.AppendAllText(log, "Сборка и лист: " + assembly.id + Environment.NewLine);
@@ -180,9 +180,11 @@ namespace PcbHomework
             }
         }
 
-        internal static double[] CreatePart(PartInput part, string path, Action<string> stage)
+        internal static double[] CreatePart(PartInput part, string path, Action<string> stage, HistoryPrototypes history = null)
         {
             Operation body = null;
+            var groups = new Dictionary<string, Operation>(StringComparer.Ordinal);
+            bool separate = part.features.Any(f => !string.IsNullOrEmpty(f.body));
             double[] extent = null;
             CreateDocument(path, true, doc =>
             {
@@ -220,11 +222,26 @@ namespace PcbHomework
                         }
                     }
                     var profile = new AreaProfile(doc) { Area = area, WorkSurface = plane };
-                    var solid = Extrude(doc, profile, "Выталкивание " + name, feature.z[0], feature.z[1]);
-                    body = body == null ? (Operation)solid : Combine(doc, body, solid, feature.op == "cut", name);
+                    var solid = ExtrudeFeature(doc, profile, "Выталкивание " + name, feature);
+                    if (separate)
+                    {
+                        Operation previous;
+                        if (!groups.TryGetValue(feature.body, out previous))
+                            groups.Add(feature.body, solid);
+                        else
+                            groups[feature.body] = Combine(doc, previous, solid, feature.op == "cut", name);
+                    }
+                    else
+                        body = body == null ? (Operation)solid : Combine(doc, body, solid, feature.op == "cut", name);
                 }
-                body.Name = part.name;
-                if (!string.IsNullOrEmpty(part.color))
+                if (separate)
+                {
+                    foreach (var group in groups)
+                        group.Value.Name = group.Key;
+                }
+                else
+                    body.Name = part.name;
+                if (!separate && !string.IsNullOrEmpty(part.color))
                 {
                     var parameters = new MaterialParameters { Name = part.material ?? part.name,
                         DiffuseColor2 = ColorTranslator(part.color), AmbientColor2 = ColorTranslator(part.color) };
@@ -242,15 +259,40 @@ namespace PcbHomework
                     font.Size = m.size;
                     var profile = new TextProfile(doc) { WorkSurface = plane, Text = text };
                     var mark = Extrude(doc, profile, m.value, m.at[2] - 0.002, m.at[2] + m.relief);
-                    body = Combine(doc, body, mark, false, part.name + " — " + m.value);
+                    if (separate)
+                        groups.Add("Маркировка", mark);
+                    else
+                        body = Combine(doc, body, mark, false, part.name + " — " + m.value);
+                }
+                if (part.artwork != null && part.artwork.Length > 0)
+                {
+                    var plane = Plane(doc, "Маркировка исходной EasyEDA");
+                    foreach (var mark in part.artwork)
+                    {
+                        var label = new LineText(doc) { Page = plane.Page, X = -mark.at[0], Y = -mark.at[1],
+                            Angle = 180 + mark.angle, TextValue = mark.value };
+                        label.FontStyle.FontName = "Arial";
+                        label.FontStyle.Bold = true;
+                        label.FontStyle.Size = mark.size;
+                        var profile = new TextProfile(doc) { WorkSurface = plane, Text = label };
+                        var legend = Extrude(doc, profile, "Шелкография " + mark.value, mark.at[2], mark.at[2] + mark.relief);
+                        if (separate) groups.Add(legend.Name, legend);
+                    }
                 }
             }, doc =>
             {
-                extent = BoundsZ(body);
+                if (separate || history != null && !string.IsNullOrEmpty(part.color))
+                    ApplyBodyAppearance(doc, part, path);
+                if (separate)
+                {
+                    var bounds = groups.Values.Select(BoundsZ).ToArray();
+                    extent = new[] { bounds.Min(b => b[0]), bounds.Max(b => b[1]) };
+                }
+                else extent = BoundsZ(body);
                 if (part.marking != null &&
                     Math.Abs(extent[1] - (part.marking.at[2] + part.marking.relief)) > 0.001)
                     throw new InvalidOperationException("Высота маркировки: " + part.id);
-            }, () => stage("part/" + part.id + "/rebuild"));
+            }, () => stage("part/" + part.id + "/rebuild"), history == null ? null : history.model);
             return extent;
         }
 
@@ -280,6 +322,29 @@ namespace PcbHomework
             return solid;
         }
 
+        private static BoundedExtrusion ExtrudeFeature(Document doc, Profile profile, string name, FeatureInput feature)
+        {
+            double low = feature.z[0], high = feature.z[1];
+            if (feature.axis != "X" && feature.axis != "Y")
+                return Extrude(doc, profile, name, low, high);
+            bool alongX = feature.axis == "X";
+            var origin = alongX ? new Point3D(low / 1000, 0, 0) : new Point3D(0, high / 1000, 0);
+            var normal = alongX ? new Direction(1, 0, 0) : new Direction(0, -1, 0);
+            var u = alongX ? new Direction(0, 1, 0) : new Direction(1, 0, 0);
+            var v = new Point3D(alongX ? 0 : 1, alongX ? 1 : 0, 0);
+            var extrusion = Extrude(doc, profile, name, 0, high - low);
+            extrusion.Transformations.SourceCSType = TransformationLCSType.Global;
+            using (var map = AffineTransformation.MoveToLCS(origin, normal, u))
+            {
+                var test = new Point3D(1, 0, 0) * map;
+                bool forward = Math.Abs(test.X - origin.X - v.X) < 1e-8 &&
+                    Math.Abs(test.Y - origin.Y - v.Y) < 1e-8 && Math.Abs(test.Z) < 1e-8;
+                using (var placement = forward ? new AffineTransformation(map) : map.Inverse())
+                    extrusion.Transformations.AddBaseTransfGroup().AddMap(placement);
+            }
+            return extrusion;
+        }
+
         private static Operation Combine(Document doc, Operation body, Operation tool, bool cut, string name)
         {
             var result = new BooleanOperation(doc) { Name = name, Function = cut ?
@@ -290,7 +355,7 @@ namespace PcbHomework
         }
 
         private static List<string> CreateAssembly(AssemblyInput input, string path, string models,
-            Dictionary<string, double[]> extents, Action<string> stage, List<object> measurements)
+            Dictionary<string, double[]> extents, Action<string> stage, List<object> measurements, HistoryPrototypes history)
         {
             var fragments = new List<Fragment3D>();
             var report = new List<string>();
@@ -324,7 +389,7 @@ namespace PcbHomework
                 }
                 stage("assembly/" + input.id + "/measure");
                 measurements.Add(MeasureAssembly(input, fragments, fragments.Select(SolidBodies).ToArray(), report));
-            }, () => stage("assembly/" + input.id + "/rebuild"));
+            }, () => stage("assembly/" + input.id + "/rebuild"), history == null ? null : history.model);
             return report;
         }
 
@@ -363,6 +428,7 @@ namespace PcbHomework
                 report.Add("Требуется ручная проверка геометрии: " + string.Join(", ", missing));
 
             var clashes = new List<string>();
+            var collisionBodies = new List<object>();
             for (int i = 0; i < bodies.Length; i++)
             {
                 var a = zRanges[i];
@@ -374,7 +440,19 @@ namespace PcbHomework
                         !lhs.Valid || !rhs.Valid || lhs.Maximum.X > rhs.Minimum.X && rhs.Maximum.X > lhs.Minimum.X &&
                         lhs.Maximum.Y > rhs.Minimum.Y && rhs.Maximum.Y > lhs.Minimum.Y))) continue;
                     if (Intersects(bodies[i], bodies[j]))
+                    {
                         clashes.Add(fragments[i].Name + " / " + fragments[j].Name);
+                        if (fragments[i].Name == "A1" && (fragments[j].Name == "RESET" || fragments[j].Name == "FUNC"))
+                        {
+                            foreach (var first in bodies[i])
+                            foreach (var second in bodies[j])
+                            {
+                                if (first.ClashBody(second) != BaseBody.TypeOfClashing.TrueIntersect) continue;
+                                collisionBodies.Add(new { component = fragments[j].Name, pcb = DescribeBody(first),
+                                    part = DescribeBody(second), kernel = first.Clash(second, true, true).Select(c => c.Type.ToString()).ToArray() });
+                            }
+                        }
+                    }
                 }
             }
             report.Add(clashes.Count == 0 ? "Пересечения: среди проверенных тел не найдены." :
@@ -410,8 +488,17 @@ namespace PcbHomework
                 clearances.Add(new { instances = pair, status = double.IsInfinity(gap) ? "unavailable" : "measured",
                     distance_mm = double.IsInfinity(gap) ? (double?)null : Math.Round(gap * 1000, 6) });
             }
-            return new { assembly = input.id, intersections = clashes, unchecked_instances = missing, clearances,
+            return new { assembly = input.id, intersections = clashes, collision_bodies = collisionBodies,
+                unchecked_instances = missing, clearances,
                 instance_z_mm = fragments.Select((fragment, i) => new { name = fragment.Name, bounds = zRanges[i] }).ToArray() };
+        }
+
+        private static object DescribeBody(ModelBody body)
+        {
+            var box = body.FindBoundBox();
+            return new { body.FragmentChainPathName, body.Index,
+                minimum = new[] { box.Minimum.X * 1000, box.Minimum.Y * 1000, box.Minimum.Z * 1000 },
+                maximum = new[] { box.Maximum.X * 1000, box.Maximum.Y * 1000, box.Maximum.Z * 1000 } };
         }
 
         private static bool Intersects(ModelBody[] first, ModelBody[] second)
@@ -437,7 +524,7 @@ namespace PcbHomework
         }
 
         private static void CreateDrawing(string path, string source, string title, double scale, MarkingInput marking,
-            CourseInput course, PartInput part, AssemblyInput assembly)
+            CourseInput course, PartInput part, AssemblyInput assembly, HistoryPrototypes history)
         {
             var projections = new List<Projection>();
             CreateDocument(path, false, doc =>
@@ -463,7 +550,18 @@ namespace PcbHomework
                         throw new IOException("Не удалось создать проекцию из " + source);
                     SetRelativeLink(projection.FileLink, source, RelativeLink(path, source));
                     projection.SetViewType(types[i]);
+                    if (history != null)
+                    {
+                        projection.ProjectionClass = ProjectionClass.HiddenRemoved;
+                        projection.RecognizeLines = true;
+                        projection.CreateTangentEdges = true;
+                        projection.AxisCreate = false;
+                        projection.VisibleLineWidth = .40;
+                        projection.SmoothLineWidth = .18;
+                    }
                     projection.Scale = scale;
+                    if (i == 1 && part != null && part.kind == "resistor")
+                        projection.Angle = 180;
                     projection.SetTiePoint(course == null ? (i % 2 == 0 ? 85 : 215) : (i % 2 == 0 ? 112 : 313),
                         course == null ? (i < 2 ? 150 : 65) : (i < 2 ? 218 : i == 3 ? 116 : 109));
                     projections.Add(projection);
@@ -472,7 +570,7 @@ namespace PcbHomework
             {
                 if (projections.Any(p => new ProjectionOutlineArray(p).Length == 0))
                     throw new InvalidOperationException("Есть пустые проекции: " + title);
-            });
+            }, prototype: history == null ? null : history.drawing);
             if (course != null) ExportSheetPdf(path);
         }
 
@@ -537,7 +635,7 @@ namespace PcbHomework
             label(x0 + 177, 24, 3, "1");
             label(x0 + 137, 16, 3.1, "МИЭМ НИУ ВШЭ");
             label(x0 + 137, 10.5, 2.65, course.group);
-            label(29, 278, 3.3, "6-Channel PC Fan Controller   /   Вариант 14");
+            label(29, 278, 3.3, title);
             label(100, 262, 2.8, "Вид спереди");
             label(297, 273, 2.8, "Вид сверху");
             label(100, 165, 2.8, "Вид снизу");
@@ -703,10 +801,74 @@ namespace PcbHomework
             return count;
         }
 
+        private static void ApplyColorView(View3D view, bool showEdges = true)
+        {
+            view.Activate();
+            var parameters = view.GetParameters();
+            parameters.DrawStyle.CurrentStyle = View3D.DrawStyle.Style.Shading;
+            parameters.DrawStyle.ShadingOptions.ShowEdges = showEdges;
+            parameters.ShowConstructions = false;
+            parameters.ShowLCS = false;
+            view.SetParameters(parameters);
+        }
+
+        private static MaterialParameter SurfaceMaterial(Document doc, string name, string color)
+        {
+            var rgb = ColorTranslator(color);
+            var parameters = new MaterialParameters { Name = name, DiffuseColor2 = rgb, AmbientColor2 = rgb };
+            return new MaterialParameter(new Material(doc, parameters));
+        }
+
+        private static void ApplyBodyAppearance(Document doc, PartInput part, string path)
+        {
+            bool separate = part.features.Any(f => !string.IsNullOrEmpty(f.body));
+            var colors = separate ? part.features.Where(f => f.op == "add").GroupBy(f => f.body)
+                .ToDictionary(g => g.Key, g => g.First().color ?? part.color, StringComparer.Ordinal) :
+                new Dictionary<string, string>(StringComparer.Ordinal) { { part.name, part.color } };
+            if (separate && part.marking != null)
+            {
+                colors["Маркировка"] = "#F8EDD5";
+                colors[part.marking.value] = "#F8EDD5";
+            }
+            if (part.artwork != null)
+                foreach (var mark in part.artwork)
+                    colors["Шелкография " + mark.value] = "#ECE6D4";
+            doc.BeginChanges("Материалы и цвета окончательных тел");
+            var materials = new Dictionary<string, MaterialParameter>(StringComparer.OrdinalIgnoreCase);
+            foreach (var op in Document3D.GetOperations(doc).Where(o => o.TopLevel))
+            {
+                string color;
+                if (!colors.TryGetValue(op.Name, out color) || color == null) continue;
+                MaterialParameter parameter;
+                if (!materials.TryGetValue(color, out parameter))
+                    materials.Add(color, parameter = SurfaceMaterial(doc, op.Name, color));
+                int index = TFlex.Drawing.StandardColors.IndexFromColor(ColorTranslator(color));
+                ColorOperation(op, parameter, index);
+            }
+            Commit(doc, path);
+        }
+
+        private static void ColorOperation(Operation op, MaterialParameter parameter, int index)
+        {
+            op.Material = parameter;
+            op.CoatingMaterial = parameter;
+            op.Color = index;
+            var body = op.Body;
+            if (body == null) return;
+            body.UseBodyAttributes = true;
+            body.UseColorFromSource = false;
+            body.Color = index;
+            body.UseMaterialFromSource = false;
+            body.Material = parameter;
+            body.UseCoatingMaterialFromSource = false;
+            body.CoatingMaterial = parameter;
+        }
+
         private static void ExportSheetPdf(string path)
         {
             var doc = Cad.OpenDocument(path, new OpenDocumentOptions
-                { ReadOnly = true, Visible = true, ForceNewObject = true, ThrowOnError = true });
+                { ReadOnly = true, Visible = true, ForceNewObject = true, ThrowOnError = true,
+                    FileLinksRefreshMode = Cad.FileLinksRefreshMode.AutoRefresh });
             if (doc == null) throw new IOException("Не удалось открыть для PDF: " + path);
             try
             {
@@ -738,10 +900,12 @@ namespace PcbHomework
         }
 
         private static void CreateDocument(string path, bool is3D, Action<Document> build, Action<Document> check,
-            Action beforeRebuild = null)
+            Action beforeRebuild = null, string prototype = null)
         {
+            if (prototype != null && (!Path.IsPathRooted(prototype) || !File.Exists(prototype)))
+                throw new IOException("Недоступен чистый прототип: " + prototype);
             var doc = Cad.NewDocument(new NewDocumentOptions
-                { Use3DPrototype = is3D, Visible = true, ThrowOnError = true });
+                { Use3DPrototype = is3D, Visible = true, ThrowOnError = true, PrototypeFileName = prototype });
             if (doc == null) throw new IOException("Не удалось создать документ: " + path);
             try
             {
@@ -754,8 +918,12 @@ namespace PcbHomework
                 if (beforeRebuild != null) beforeRebuild();
                 Commit(doc, path);
                 check(doc);
-                var view = doc.ActiveView as View3D;
-                if (view != null) view.ZoomAll();
+                var view = doc.Views.OfType<View3D>().FirstOrDefault();
+                if (view != null && is3D)
+                {
+                    if (prototype != null) ApplyColorView(view);
+                    view.ZoomAll();
+                }
                 if (!doc.Save()) throw new IOException("Не удалось сохранить " + path);
             }
             finally
@@ -885,6 +1053,13 @@ namespace PcbHomework
             public PartInput[] parts { get; set; }
             public AssemblyInput[] assemblies { get; set; }
             public CourseInput course { get; set; }
+            public HistoryPrototypes history { get; set; }
+        }
+
+        public sealed class HistoryPrototypes
+        {
+            public string model { get; set; }
+            public string drawing { get; set; }
         }
 
         public sealed class CourseInput
@@ -904,6 +1079,7 @@ namespace PcbHomework
             public double scale { get; set; }
             public FeatureInput[] features { get; set; }
             public MarkingInput marking { get; set; }
+            public MarkingInput[] artwork { get; set; }
             public string color { get; set; }
             public string material { get; set; }
             public string drawing_note { get; set; }
@@ -911,6 +1087,9 @@ namespace PcbHomework
 
         public sealed class FeatureInput
         {
+            public string body { get; set; }
+            public string color { get; set; }
+            public string axis { get; set; }
             public string name { get; set; }
             public string op { get; set; }
             public double[] z { get; set; }
@@ -925,6 +1104,7 @@ namespace PcbHomework
             public double[] at { get; set; }
             public double size { get; set; }
             public double relief { get; set; }
+            public double angle { get; set; }
         }
 
         public sealed class AssemblyInput

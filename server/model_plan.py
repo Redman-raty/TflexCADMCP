@@ -65,6 +65,9 @@ class Profile(Parameters):
 class Feature(Profile):
     name: Name
     op: Literal["add", "cut"]
+    body: Name | None = None
+    color: Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")] | None = None
+    axis: Literal["X", "Y", "Z"] = "Z"
 
 
 class Marking(Parameters):
@@ -72,6 +75,7 @@ class Marking(Parameters):
     at: Point3
     size: Positive
     relief: Positive
+    angle: FiniteFloat = 0
 
 
 class ModelFile(Parameters):
@@ -92,6 +96,7 @@ class Part(ModelFile):
     scale: Positive
     features: Annotated[list[Feature], Field(min_length=1)]
     marking: Marking | None = None
+    artwork: list[Marking] | None = None
     color: Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")] | None = None
     material: Name | None = None
     drawing_note: Name | None = None
@@ -104,6 +109,14 @@ class Part(ModelFile):
             raise ValueError("PCB revision is required")
         if self.kind == "resistor" and self.marking is None:
             raise ValueError("resistor marking is required")
+        if any(f.body for f in self.features):
+            initialized = set()
+            for feature in self.features:
+                if not feature.body:
+                    raise ValueError("name every body in a multi-body part")
+                if feature.op == "cut" and feature.body not in initialized:
+                    raise ValueError(f"cutting requires a previous operation on {feature.body}")
+                initialized.add(feature.body)
         return self
 
 
@@ -140,12 +153,26 @@ class Course(Parameters):
     designation: Annotated[str, StringConstraints(max_length=35)] = ""
 
 
+class HistoryPrototypes(Parameters):
+    model: Name
+    drawing: Name
+
+    @model_validator(mode="after")
+    def check_paths(self):
+        for value in (self.model, self.drawing):
+            path = Path(value)
+            if not path.is_absolute() or path.suffix.casefold() != ".grs" or not path.is_file():
+                raise ValueError(f"Expected an existing absolute GRS prototype path: {value}")
+        return self
+
+
 class Project(Parameters):
     student: str = ""
     variant: Name
     parts: Annotated[list[Part], Field(min_length=1)]
     assemblies: Annotated[list[Assembly], Field(min_length=1)]
     course: Course | None = None
+    history: HistoryPrototypes | None = None
 
     @model_validator(mode="after")
     def check_references(self):

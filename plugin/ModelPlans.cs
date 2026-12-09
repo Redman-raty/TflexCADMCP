@@ -73,7 +73,8 @@ namespace TFlexMcp
                         output_dir = root, path, log, z_bounds_mm = bounds };
                 }
 
-                string package = plan.project.course == null ? root : Path.Combine(root, "Сборочный чертеж");
+                string package = plan.project.course == null ? root : Path.Combine(root,
+                    plan.project.history == null ? "Сборочный чертеж" : "Комплект");
                 var checks = Project.Run(plan.project, package, progress);
                 long buildMs = timer.ElapsedMilliseconds;
                 stage = "reopen_and_check_links";
